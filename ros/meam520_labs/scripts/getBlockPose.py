@@ -24,21 +24,20 @@ Z_B = np.array([0.0, 0.0, 1.0])
 # face 0 is the identity
 H_0 = {}
 H_0['cube'] = [np.eye(4), H_0_1, H_0_2, H_0_3, H_0_4, H_0_5]
-H_0['rect'] = H_0['cube']   # same tag rotations, only offsets differ
 
 def make_rect_offsets(H_0_cube, L):
     """Tag-frame center offsets for the rectangle block.
     Long axis is the block-frame z axis (face 0's tag normal)."""
     offsets, caps = [], []
     for k, H in enumerate(H_0_cube):
-        R = H[:3, :3]                       # block frame -> tag k frame
-        n_B = R.T @ np.array([0.0, 0.0, 1.0])   # tag k outward normal, block frame
+        R_k = H[:3, :3]                     # block frame -> tag k frame
+        n_B = R_k.T @ np.array([0.0, 0.0, 1.0])   # tag k outward normal, block frame
         if abs(n_B @ Z_B) > 0.99:           # end cap
             d_b = -2 * L * n_B
             caps.append(k)
         else:                               # ring face
-            d_b = -L * (n_B + Z_B)
-        d_t = R @ d_b
+            d_b = -L * (n_B - Z_B)
+        d_t = R_k @ d_b
         assert d_t[2] < 0, "face {}: center is in front of the tag".format(k)
         offsets.append(tuple(d_t))
     assert len(caps) == 2 and 0 in caps, "expected face 0 plus one opposite cap, got {}".format(caps)
@@ -48,6 +47,28 @@ CENTER_OFFSET = {
     'cube': [(0, 0, -0.025)] * 6,
     'rect': make_rect_offsets(H_0['cube'], L),
 }
+
+# Relabel the rect block frame so the long axis is X (matches the sim model):
+# new x = old z, new y = old x, new z = old y
+# WRONG
+H_FIX_RECT = np.array([[0, 1, 0, 0],
+                       [0, 0, 1, 0],
+                       [1, 0, 0, 0],
+                       [0, 0, 0, 1]], dtype=float)
+## SHOULD BE:
+# new x = old z, new y = old y, new z = -old x
+# H_FIX_RECT = np.array([[0, 0, -1, 0],
+#                        [0, 1, 0, 0],
+#                        [1, 0, 0, 0],
+#                        [0, 0, 0, 1]], dtype=float)
+
+## TO FIX: apply below so that H = R2 @ (from transform)
+# R2 = np.array([[0, -1, 0, 0],
+#                [1, 0, 0, 0],
+#                [0, 0, 1, 0],
+#                [0, 0, 0, 1]], dtype=float)
+# 
+H_0['rect'] = [H @ H_FIX_RECT for H in H_0['cube']]
 
 CENTER_TAG_RANGE = range(300, 400)
 # Side-tag ID ranges, [start, end)
@@ -60,7 +81,7 @@ BLOCK_TYPES = {
     ),
     'rect': dict(
         start=400,
-        end=471,              # 12 blocks
+        end=472,              # 12 blocks * 6 faces -> IDs 400-471
         tags_per_block=6,     
         static_from=436,      # first 6 blocks are dynamic
     ),
@@ -102,95 +123,67 @@ def get_populated_msg(block_key, block_dict, trans_rot):
                 return block_detection                                
 
 def callback(data):
-	block_detection_array = BlockDetectionArray()
-	block_dict = defaultdict(lambda: np.array([[0,0,0],[0,0,0],0,0]))
-	for i in range(len(data.detections)):
-		tag_id = data.detections[i].id[0]
-		if tag_id in CENTER_TAG_RANGE:
-			pose_stamped = PoseStamped()
-			pose_stamped.header = data.header
-			pose_info = data.detections[i].pose.pose.pose
-			pose_stamped.pose = pose_info
-			center_tag_pub.publish(pose_stamped)
-			continue
+    block_detection_array = BlockDetectionArray()
+    block_dict = defaultdict(lambda: np.array([[0,0,0],[0,0,0],0,0]))
+    br = tf.TransformBroadcaster()
 
-                tag_info = classify_tag(tag_id)
-                if info is None:
-                        continue
-                block_type, block_index, face, is_static = tag_info
-        
-		br = tf.TransformBroadcaster()
-                br.sendTransform(CENTER_OFFSET[block_type][face],
-                                 [0, 0, 0, 1],
-                                 rospy.Time.now(),
-                                 "tag_{}_center".format(tag_id),
-                                 "tag_{}".format(tag_id))
-		try:
-			# child, parent
-			(trans,rot_quat) = listener.lookupTransform('camera', 'tag_{}_center'.format(tag_id), rospy.Time(0))
-			## rotate the axis to align with tag_0 (and multiples)
-			H_c_center = R.from_quat(rot_quat).as_matrix()
-			H_c_center = np.append(H_c_center, np.array(trans).reshape(3,1), axis=1)
-			H_c_center = np.append(H_c_center, np.array([0,0,0,1]).reshape(1,4), axis=0)
+    for i in range(len(data.detections)):
+        tag_id = data.detections[i].id[0]
 
-                        H_c_center_new = H_c_center @ H_0[block_type][face]
-                        
-			# if tag_id % 6 == 0:
-			# 	H_c_center_new = H_c_center
-			# elif tag_id % 6 == 1:
-			# 	H_c_center_new = H_c_center @ H_0_1
-			# elif tag_id % 6 == 2:
-			# 	H_c_center_new = H_c_center @ H_0_2
-			# elif tag_id % 6 == 3:
-			# 	H_c_center_new = H_c_center @ H_0_3
-			# elif tag_id % 6 == 4:
-			# 	H_c_center_new = H_c_center @ H_0_4
-			# elif tag_id % 6 == 5:
-			# 	H_c_center_new = H_c_center @ H_0_5
-			
-			trans = [H_c_center_new[0,3], H_c_center_new[1,3], H_c_center_new[2,3]]
-			rot_quat = R.from_matrix(H_c_center_new[:3, :3]).as_quat()
+        if tag_id in CENTER_TAG_RANGE:
+            pose_stamped = PoseStamped()
+            pose_stamped.header = data.header
+            pose_stamped.pose = data.detections[i].pose.pose.pose
+            center_tag_pub.publish(pose_stamped)
+            continue
 
-			## can publish this transform for debugginf purpose
-			# br.sendTransform(trans,
-			# 			rot_quat,
-			# 			rospy.Time.now(),
-			# 			"tag_{}_center_new".format(tag_id),
-			# 			"camera".format(tag_id))
-						
-			rot = euler_from_quaternion([rot_quat[0], rot_quat[1], rot_quat[2], rot_quat[3]], axes='sxyz')
-			# block_dict[tag_id//6][0] += np.array(trans)  # position xyz
-			# block_dict[tag_id//6][1] += np.array(rot)    # rotation euler angles
-			# block_dict[tag_id//6][2] += 1                
-			# block_dict[tag_id//6][3] = tag_id > 47       # True if static, false if dynamic
-                        key = (block_type, block_index)
-                        block_dict[key][0] += np.array(trans)
-                        block_dict[key][1] += np.array(rot)
-                        block_dict[key][2] += 1
-                        block_dict[key][3] = is_static
-                        
-		except Exception as e:
-			print(e)
+        tag_info = classify_tag(tag_id)
+        if tag_info is None:
+            continue
+        block_type, block_index, face, is_static = tag_info
 
-	for block_key in block_dict:
-		trans_rot = block_dict[block_key][:2] / block_dict[block_key][2]
-		block_detection = get_populated_msg(block_key, block_dict, trans_rot)
-		block_detection_array.detections.append(block_detection)
+        ## br.sendTransform (translation, rotation, time, child, parent)
+        br.sendTransform(CENTER_OFFSET[block_type][face],
+                         [0, 0, 0, 1],
+                         rospy.Time.now(),
+                         "tag_{}_center".format(tag_id),
+                         "tag_{}".format(tag_id))
+        try:
+            # child, parent
+            (trans, rot_quat) = listener.lookupTransform('camera', 'tag_{}_center'.format(tag_id), rospy.Time(0))
 
-		## can publish this transform for debugginf purpose
-		# br.sendTransform((trans_rot[0][0], trans_rot[0][1], trans_rot[0][2]),
-		# 				rot_quat,
-		# 				rospy.Time.now(),
-		# 				"block_{}_center".format(block_key),
-		# 				"camera")
+            H_c_center = R.from_quat(rot_quat).as_matrix()
+            H_c_center = np.append(H_c_center, np.array(trans).reshape(3,1), axis=1)
+            H_c_center = np.append(H_c_center, np.array([0,0,0,1]).reshape(1,4), axis=0)
 
-	block_pub.publish(block_detection_array)
+            ## rotate the axes to the block frame
+            H_c_center_new = H_c_center @ H_0[block_type][face]
 
-	
+            trans = [H_c_center_new[0,3], H_c_center_new[1,3], H_c_center_new[2,3]]
+            rot_quat = R.from_matrix(H_c_center_new[:3, :3]).as_quat()
+            rot = euler_from_quaternion([rot_quat[0], rot_quat[1], rot_quat[2], rot_quat[3]], axes='sxyz')
+
+            key = (block_type, block_index)
+            block_dict[key][0] += np.array(trans)   # position xyz
+            block_dict[key][1] += np.array(rot)     # rotation euler angles
+            block_dict[key][2] += 1                 # number of tags seen
+            block_dict[key][3] = is_static          # published as the `dynamic` field
+
+        except Exception as e:
+            print(e)
+
+    for block_key in block_dict:
+        trans_rot = block_dict[block_key][:2] / block_dict[block_key][2]
+        block_detection = get_populated_msg(block_key, block_dict, trans_rot)
+        block_detection_array.detections.append(block_detection)
+
+    block_pub.publish(block_detection_array)
+
+
 if __name__ == '__main__':
-	rospy.init_node('vision_pipeline_node', anonymous=False)
-	listener = tf.TransformListener()
-	rospy.Subscriber("tag_detections", AprilTagDetectionArray, callback)
-	block_pub = rospy.Publisher('block_detections', BlockDetectionArray, queue_size=1)
-	center_tag_pub = rospy.Publisher('center_tag_detection', PoseStamped, queue_size=1)
-	rospy.spin()
+    rospy.init_node('vision_pipeline_node', anonymous=False)
+    listener = tf.TransformListener()
+    rospy.Subscriber("tag_detections", AprilTagDetectionArray, callback)
+    block_pub = rospy.Publisher('block_detections', BlockDetectionArray, queue_size=1)
+    center_tag_pub = rospy.Publisher('center_tag_detection', PoseStamped, queue_size=1)
+    rospy.spin()

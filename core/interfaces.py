@@ -93,11 +93,7 @@ class ObjectDetector:
 		if rospy.search_param('/use_sim_time'):
 			self.H_ee_camera = np.array([[0, -1, 0, 0.04243],[1, 0, 0, 0], [0, 0, 1, -0.083], [0, 0, 0, 1]])
 		else:
-
-			if self.team == 'red':
-				self.H_ee_camera = np.array([[0, -1, 0, 3.00e-2],[1, 0, 0, 0.14e-2], [0, 0, 1, -5.224e-2], [0, 0, 0, 1]])
-			elif self.team == 'blue':
-				self.H_ee_camera = np.array([[0, -1, 0, 6.008e-2],[1, 0, 0, -1.5e-2], [0, 0, 1, -6.837e-2], [0, 0, 0, 1]])
+			self.H_ee_camera = np.array([[0, -1, 0, 3.00e-2],[1, 0, 0, 0.14e-2], [0, 0, 1, -5.224e-2], [0, 0, 0, 1]])
 
 
 	################
@@ -220,10 +216,12 @@ class ObjectDetector:
 		for i in range(len(msg.detections)):
 			block_id = msg.detections[i].id
 			is_dynamic = msg.detections[i].dynamic
+			block_type = msg.detections[i].type
 			if is_dynamic:
-				block_name = 'cube{}_dynamic'.format(block_id)
+				dyn_string = 'dynamic'
 			else:
-				block_name = 'cube{}_static'.format(block_id)
+				dyn_string = 'static'
+			block_name = block_type+'{}_'.format(block_id)+dyn_string
 			position = msg.detections[i].pose.pose.position
 			orientation_quat = msg.detections[i].pose.pose.orientation
 			trans = [position.x, position.y, position.z]
